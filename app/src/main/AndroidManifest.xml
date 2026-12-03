@@ -80,9 +80,9 @@
         android:allowBackup="true"
         android:fullBackupContent="@xml/sonance_backup_rules"
         android:dataExtractionRules="@xml/sonance_data_extraction"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_huawei"
         android:label="@string/app_name"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:roundIcon="@mipmap/ic_huawei_round"
         android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
         android:hardwareAccelerated="true"
@@ -359,6 +359,20 @@
                 android:resource="@xml/widget_large_4_info" />
         </receiver>
     <!-- ===== 应用图标变体：同一 MainActivity 的多个别名，运行时只启用一个 ===== -->
+        <!-- 华为音乐官方图标（默认入口） -->
+        <activity-alias
+            android:name=".alias.Icon_huawei"
+            android:targetActivity=".MainActivity"
+            android:icon="@mipmap/ic_huawei"
+            android:roundIcon="@mipmap/ic_huawei_round"
+            android:label="@string/app_name"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <!-- 均衡器 · 圆弧波形 -->
         <activity-alias
             android:name=".alias.Icon_s2_4"
@@ -366,7 +380,7 @@
             android:icon="@mipmap/ic_launcher_s2_4"
             android:roundIcon="@mipmap/ic_launcher_s2_4"
             android:label="@string/app_name"
-            android:enabled="true"
+            android:enabled="false"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

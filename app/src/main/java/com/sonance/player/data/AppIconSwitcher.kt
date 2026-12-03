@@ -40,6 +40,9 @@ object AppIconSwitcher {
 
     /** 启动时把实际启用的 alias 与用户选择对齐（比如清过数据 / 换过包） */
     fun reconcile(context: Context) {
-        runCatching { apply(context, Prefs(context).appIconId) }
+        val prefs = Prefs(context)
+        // 品牌改造：上一版存的是 s2_4，本版默认入口是华为音乐官方图标，启动时一次性迁移。
+        if (prefs.appIconId == "s2_4") prefs.appIconId = "huawei"
+        runCatching { apply(context, prefs.appIconId) }
     }
 }

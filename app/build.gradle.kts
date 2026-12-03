@@ -12,10 +12,10 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.sonance.player"
+        applicationId = "com.huawei.music.byd"
         minSdk = 24
         targetSdk = 35
-        versionCode = 19
+        versionCode = 25
         versionName = "2.5.7"
         resourceConfigurations += listOf("zh", "en")
         ndk {

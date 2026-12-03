@@ -81,6 +81,8 @@ import com.sonance.player.ui.components.SearchField
 import com.sonance.player.ui.components.hapticTick
 import com.sonance.player.ui.components.rememberRemoteCover
 import com.sonance.player.ui.icon.SonanceIcons
+import com.sonance.player.ui.sheets.HuaweiAccountSheet
+import com.sonance.player.ui.sheets.HuaweiLoginSheet
 import com.sonance.player.ui.sheets.NeteaseAccountSheet
 import com.sonance.player.ui.sheets.NeteaseLoginSheet
 import com.sonance.player.ui.theme.LocalSkin
@@ -144,9 +146,16 @@ fun OnlineScreen(
     }
 
     // ---- 首页推荐歌单 & 登录后专属页：进页面 / 换音源 / 登录状态变化时拉一次 ----
-    LaunchedEffect(vm.onlineMusicEnabled, vm.onlineSourceId, vm.neteaseAccount?.userId) {
+    LaunchedEffect(
+        vm.onlineMusicEnabled,
+        vm.onlineSourceId,
+        vm.neteaseAccount?.userId,
+        vm.huaweiAccount?.snsUserId
+    ) {
         vm.loadRecommendedPlaylists()
-        if (vm.neteaseAccount != null) {
+        if (vm.onlineSourceId == "huawei") {
+            if (vm.huaweiAccount != null) vm.loadOnlineHome()
+        } else if (vm.neteaseAccount != null) {
             vm.loadOnlineHome()
         }
     }
@@ -195,10 +204,46 @@ fun OnlineScreen(
 
     Column(modifier.fillMaxSize()) {
 
-        // ---- 顶部栏：单曲 / 歌单 + 右侧登录/账号入口（对齐下方「只看可播」开关） ----
+        // ---- 音源切换：网易云（原有）/ 华为音乐（需登录华为账号） ----
+        val huaweiSource = vm.onlineSourceId == "huawei"
         var showLoginSheet by remember { mutableStateOf(false) }
         var showAccountSheet by remember { mutableStateOf(false) }
+        var showHuaweiLogin by remember { mutableStateOf(false) }
+        var showHuaweiAccount by remember { mutableStateOf(false) }
         val skin = LocalSkin.current
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = if (dense) 2.dp else 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "音源",
+                style = MaterialTheme.typography.labelSmall,
+                color = skin.textDim
+            )
+            ChipsRow(
+                chips = listOf(
+                    "网易云" to !huaweiSource,
+                    "华为音乐" to huaweiSource
+                ),
+                onSelect = { index ->
+                    val targetId = if (index == 0) "netease" else "huawei"
+                    if (targetId != vm.onlineSourceId) {
+                        vm.selectOnlineSource(targetId)
+                        if (targetId == "huawei" && vm.huaweiAccount == null) {
+                            showHuaweiLogin = true
+                        }
+                    } else if (targetId == "huawei" && vm.huaweiAccount == null) {
+                        showHuaweiLogin = true
+                    }
+                }
+            )
+        }
+
+        // ---- 顶部栏：单曲 / 歌单 + 右侧登录/账号入口（对齐下方「只看可播」开关） ----
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -218,15 +263,41 @@ fun OnlineScreen(
                 }
             )
             Spacer(Modifier.weight(1f))
-            OnlineAccountActionPill(
-                account = vm.neteaseAccount,
-                onClick = {
-                    if (vm.neteaseAccount == null) {
-                        showLoginSheet = true
-                    } else {
-                        showAccountSheet = true
+            if (huaweiSource) {
+                HuaweiAccountActionPill(
+                    nickname = vm.huaweiAccount?.nickname,
+                    onClick = {
+                        if (vm.huaweiAccount == null) {
+                            showHuaweiLogin = true
+                        } else {
+                            showHuaweiAccount = true
+                        }
                     }
-                }
+                )
+            } else {
+                OnlineAccountActionPill(
+                    account = vm.neteaseAccount,
+                    onClick = {
+                        if (vm.neteaseAccount == null) {
+                            showLoginSheet = true
+                        } else {
+                            showAccountSheet = true
+                        }
+                    }
+                )
+            }
+        }
+
+        if (showHuaweiLogin) {
+            HuaweiLoginSheet(
+                vm = vm,
+                onDismiss = { showHuaweiLogin = false }
+            )
+        }
+        if (showHuaweiAccount) {
+            HuaweiAccountSheet(
+                vm = vm,
+                onDismiss = { showHuaweiAccount = false }
             )
         }
 
@@ -277,7 +348,7 @@ fun OnlineScreen(
         }
 
         // ---- 音源提示（未登录时） + 搜索结果统计 / 仅可播筛选 ----
-        val loggedIn = vm.neteaseAccount != null
+        val loggedIn = if (huaweiSource) vm.huaweiAccount != null else vm.neteaseAccount != null
         val hasSingleResults = vm.onlineSearchMode == OnlineSearchMode.SINGLE && vm.onlineResults.isNotEmpty()
         val hasVisibleSingle = vm.onlineSearchMode == OnlineSearchMode.SINGLE && vm.visibleOnlineResults.isNotEmpty()
         val hasPlaylistResults = vm.onlineSearchMode == OnlineSearchMode.PLAYLIST && vm.onlinePlaylistResults.isNotEmpty()
@@ -704,6 +775,46 @@ private fun PlaylistSearchBody(
 /**
  * 在线页右上角（对齐下方「只看可播」开关）：未登录显示「登录网易云 ▾」，已登录显示头像 + 昵称 + VIP 徽标。
  */
+/** 华为音乐账号入口：未登录显示「登录华为音乐」，登录后显示昵称。 */
+@Composable
+private fun HuaweiAccountActionPill(
+    nickname: String?,
+    onClick: () -> Unit
+) {
+    val skin = LocalSkin.current
+    val logged = nickname != null
+    Row(
+        modifier = Modifier
+            .widthIn(max = 176.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (logged) skin.surface2 else skin.accentGlow)
+            .border(
+                1.dp,
+                if (logged) skin.accentDim else skin.accent.copy(alpha = 0.45f),
+                RoundedCornerShape(16.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(skin.accent)
+        )
+        Text(
+            text = if (logged) "${nickname.orEmpty()} ▾" else "登录华为音乐 ▾",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (logged) skin.text else skin.accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 @Composable
 private fun OnlineAccountActionPill(
     account: NeteaseAccount?,
@@ -806,11 +917,16 @@ private fun OnlineHomeContent(
     onOpenPlaylist: (RemotePlaylist) -> Unit,
     hint: String
 ) {
-    val account = vm.neteaseAccount
-    if (account == null) {
+    val huawei = vm.onlineSourceId == "huawei"
+    val nickname = if (huawei) {
+        vm.huaweiAccount?.nickname
+    } else {
+        vm.neteaseAccount?.nickname
+    }
+    if (nickname == null) {
         HomeRecommend(vm = vm, onOpenPlaylist = onOpenPlaylist, hint = hint)
     } else {
-        LoggedInHeroHome(vm = vm, account = account, onOpenPlaylist = onOpenPlaylist)
+        LoggedInHeroHome(vm = vm, nickname = nickname, onOpenPlaylist = onOpenPlaylist)
     }
 }
 
@@ -821,7 +937,7 @@ private fun OnlineHomeContent(
 @Composable
 private fun LoggedInHeroHome(
     vm: SonanceViewModel,
-    account: NeteaseAccount,
+    nickname: String,
     onOpenPlaylist: (RemotePlaylist) -> Unit
 ) {
     val skin = LocalSkin.current
@@ -974,7 +1090,7 @@ private fun LoggedInHeroHome(
                             Spacer(Modifier.height(3.dp))
                             Text(
                                 text = if (dailyTracks.isNotEmpty()) {
-                                    "${dailyTracks.size} 首 · ${account.nickname.ifBlank { "专属口味" }}"
+                                    "${dailyTracks.size} 首 · ${nickname.ifBlank { "专属口味" }}"
                                 } else if (vm.onlineHomeLoading) {
                                     "正在生成今日歌单…"
                                 } else {
@@ -1225,7 +1341,7 @@ private fun LoggedInHeroHome(
                             PlaylistCard(
                                 playlist = pl,
                                 thumbUrl = vm.playlistThumbUrl(pl, THUMB_PX),
-                                showCreator = pl.creatorName.isNotBlank() && pl.creatorName != account.nickname,
+                                showCreator = pl.creatorName.isNotBlank() && pl.creatorName != nickname,
                                 modifier = Modifier.width(120.dp),
                                 onClick = { onOpenPlaylist(pl) }
                             )

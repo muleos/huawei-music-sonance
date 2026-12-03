@@ -22,4 +22,5 @@
     <!-- 播放/暂停图标画在琥珀色实心按钮上，必须用深色才看得清 -->
     <color name="widget_btn_icon">#FF121212</color>
     <color name="widget_cover_bg">#FF2A2A2A</color>
+    <color name="ic_bg_huawei">#FFFFFFFF</color>
 </resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 华为音乐官方图标（取自华为官网 consumer.huawei.com/cn/mobileservices/music） -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_bg_huawei" />
+    <foreground android:drawable="@drawable/ic_launcher_huawei_fg" />
+</adaptive-icon>

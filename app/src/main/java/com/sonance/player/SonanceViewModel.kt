@@ -144,6 +144,9 @@ import com.sonance.player.data.netease.LocalCacheConverter
 import com.sonance.player.data.netease.LocalCacheRules
 import com.sonance.player.data.netease.LocalCacheScanReport
 import com.sonance.player.data.netease.NeteaseAccount
+import com.sonance.player.data.huawei.HuaweiAuth
+import com.sonance.player.data.huawei.HuaweiCache
+import com.sonance.player.data.huawei.HuaweiSource
 import com.sonance.player.data.netease.NeteaseAuth
 import com.sonance.player.data.netease.NeteaseExplore
 import kotlinx.coroutines.async
@@ -1008,6 +1011,13 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
     var neteaseAccount by mutableStateOf(NeteaseAuth.ensureLoaded(getApplication()))
         private set
 
+    /**
+     * 华为音乐账号。与 [neteaseAccount] 相互独立 —— 两个音源可以同时登录，
+     * 互不覆盖对方的登录态；界面上按当前音源显示对应账号。
+     */
+    var huaweiAccount by mutableStateOf<HuaweiAuth.Account?>(null)
+        private set
+
     /** 设置里的播放音质档位。下载跟随它 —— 定过的交互是「听什么存什么」 */
     var onlineQuality by mutableStateOf(NeteaseLevel.fromId(prefs.onlineQuality))
         private set
@@ -1475,6 +1485,13 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
         }
+    }
+
+    init {
+        // 华为音源的 token / 封面缓存都依赖 Context，冷启动时同步恢复登录态。
+        HuaweiAuth.init(getApplication())
+        HuaweiCache.init(getApplication())
+        huaweiAccount = HuaweiAuth.account
     }
 
     // ===== 格式兼容性检查 =====
@@ -4651,6 +4668,15 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 } else emptySet()
                 val nextLocalFavs = prefs.favorites - linkedLocalIds - titleArtistMatchedIds
                 syncFavoritesState(nextLocalFavs, nextOnlineFavs)
+                // 华为账号的收藏是服务端状态，本地取消后要同步删掉，否则下次登录又回来
+                matchedEntries.firstOrNull { it.song.source == HuaweiSource.id }
+                    ?.song?.remoteId
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { remoteId ->
+                        viewModelScope.launch(Dispatchers.IO) {
+                            HuaweiSource.setFavorite(remoteId, false)
+                        }
+                    }
                 showToast("已取消收藏")
                 return false
             }
@@ -4673,6 +4699,14 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 localSongId = existingLocal?.id ?: 0L
             )
             onlineSongMap[song.id] = song
+            // 华为音源的收藏要写回账号，首页「我喜欢的」才会同步
+            if (stored.source == HuaweiSource.id) {
+                stored.remoteId?.takeIf { it.isNotBlank() }?.let { remoteId ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        HuaweiSource.setFavorite(remoteId, true)
+                    }
+                }
+            }
 
             if (existingLocal != null) {
                 val nextLocalFavs = prefs.favorites + existingLocal.id
@@ -5266,6 +5300,49 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (onlineQuery.isNotBlank()) searchOnline()
         loadOnlineHome(force = true)
+    }
+
+    /**
+     * 切换内置在线音源。会清掉上一个音源首页卡片，并按新音源重新拉一遍。
+     *
+     * 不在这里强行打开登录页：登录由界面在「华为音乐未登录」时主动唤起，
+     * 这样 ViewModel 不会持有 UI 状态。
+     */
+    fun selectOnlineSource(id: String) {
+        if (id == onlineSourceId) return
+        if (OnlineSources.all.none { it.id == id }) return
+        onlineSourceId = id
+        prefs.onlineSourceId = id
+        clearOnlineHome()
+        nowPlayingQuality = null
+        if (onlineQuery.isNotBlank()) searchOnline()
+        loadOnlineHome()
+    }
+
+    /** 登录页拦到 `hms://redirect_uri` 后换取华为音乐会话；返回 null 表示成功。 */
+    suspend fun completeHuaweiLogin(callback: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val account = HuaweiAuth.complete(getApplication(), callback)
+            withContext(Dispatchers.Main) {
+                huaweiAccount = account
+                if (onlineSourceId == HuaweiSource.id) {
+                    if (onlineQuery.isNotBlank()) searchOnline()
+                    loadOnlineHome(force = true)
+                }
+                showToast("已登录华为音乐")
+            }
+            null
+        }.getOrElse { it.message ?: "华为账号登录失败" }
+    }
+
+    fun logoutHuawei() {
+        HuaweiAuth.logout(getApplication())
+        huaweiAccount = null
+        if (onlineSourceId == HuaweiSource.id) {
+            clearOnlineHome()
+            if (onlineQuery.isNotBlank()) searchOnline()
+        }
+        showToast("已退出华为音乐账号")
     }
 
     fun logoutNetease() {
@@ -6731,6 +6808,8 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     private var onlineHomeLoadedForUid: Long? = null
+    /** 华为账号首页的加载锚点（华为账号只有 snsUserId，没有数字 uid） */
+    private var onlineHomeLoadedForSns: String? = null
     private var onlineHomeJob: Job? = null
 
     fun clearOnlineHome() {
@@ -6741,11 +6820,16 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         onlineDailyTracks = emptyList()
         onlineToplists = emptyList()
         onlineHomeLoadedForUid = null
+        onlineHomeLoadedForSns = null
         onlineHomeLoading = false
     }
 
     fun loadOnlineHome(force: Boolean = false) {
         if (!onlineMusicEnabled) return
+        if (onlineSource?.id == HuaweiSource.id) {
+            loadHuaweiHome(force)
+            return
+        }
         val acc = neteaseAccount ?: return
         val alreadyLoaded = onlineHomeLoadedForUid == acc.userId &&
             (onlineDailyTracks.isNotEmpty() || onlineUserPlaylists.isNotEmpty() || onlineLikedPlaylist != null)
@@ -6776,17 +6860,77 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun dailyRecommendPlaylist(): RemotePlaylist = RemotePlaylist(
-        remoteId = NeteaseExplore.DAILY_RECOMMEND_PLAYLIST_ID,
-        name = "每日私人推荐",
-        coverUrl = onlineDailyTracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
-        trackCount = onlineDailyTracks.size,
-        creatorName = neteaseAccount?.nickname?.takeIf { it.isNotBlank() } ?: "专属口味"
-    )
+    /**
+     * 华为音乐首页：收藏 / 播放历史 / 自建与收藏歌单 / 每日推荐 / 榜单。
+     *
+     * 与网易云那套完全并行，灌进同一组 [onlineLikedPlaylist] / [onlineUserPlaylists]
+     * / [onlineDailyTracks] / [onlineToplists]，所以杂志画报首页不需要改结构。
+     */
+    private fun loadHuaweiHome(force: Boolean = false) {
+        val acc = huaweiAccount ?: return
+        val alreadyLoaded = onlineHomeLoadedForSns == acc.snsUserId &&
+            (onlineDailyTracks.isNotEmpty() || onlineUserPlaylists.isNotEmpty() || onlineLikedPlaylist != null)
+        if (!force && (onlineHomeLoading || alreadyLoaded)) return
+        onlineHomeJob?.cancel()
+        onlineHomeJob = viewModelScope.launch {
+            onlineHomeLoading = true
+            try {
+                val accountData = withContext(Dispatchers.IO) {
+                    coroutineScope {
+                        val fav = async { HuaweiSource.favoriteTracks() }
+                        val history = async { HuaweiSource.historyTracks() }
+                        val lists = async { HuaweiSource.userPlaylists() }
+                        Triple(fav.await(), history.await(), lists.await())
+                    }
+                }
+                val (fav, history, lists) = accountData
+                val daily = withContext(Dispatchers.IO) { HuaweiSource.dailyRecommendations() }.orEmpty()
+                val charts = withContext(Dispatchers.IO) { HuaweiSource.chartPlaylists() }.orEmpty()
+                if (huaweiAccount?.snsUserId != acc.snsUserId) return@launch
+                onlineLikedPlaylist = fav?.takeIf { it.isNotEmpty() }?.let { HuaweiSource.likedPlaylistOf(it) }
+                onlineUserPlaylists = buildList {
+                    if (!history.isNullOrEmpty()) add(HuaweiSource.historyPlaylistOf(history))
+                    addAll(lists.orEmpty())
+                }
+                onlineDailyTracks = daily
+                onlineToplists = charts
+                onlineHomeLoadedForSns = acc.snsUserId
+            } finally {
+                onlineHomeLoading = false
+            }
+        }
+    }
+
+    fun dailyRecommendPlaylist(): RemotePlaylist {
+        if (onlineSource?.id == HuaweiSource.id) {
+            return HuaweiSource.dailyPlaylistOf(onlineDailyTracks)
+        }
+        return RemotePlaylist(
+            remoteId = NeteaseExplore.DAILY_RECOMMEND_PLAYLIST_ID,
+            name = "每日私人推荐",
+            coverUrl = onlineDailyTracks.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
+            trackCount = onlineDailyTracks.size,
+            creatorName = neteaseAccount?.nickname?.takeIf { it.isNotBlank() } ?: "专属口味"
+        )
+    }
 
     fun playDailyRecommend() {
-        val acc = neteaseAccount ?: return
         if (!onlineMusicEnabled) return
+        if (onlineSource?.id == HuaweiSource.id) {
+            if (huaweiAccount == null) {
+                showToast("请先登录华为音乐账号")
+                return
+            }
+            viewModelScope.launch {
+                val tracks = onlineDailyTracks.ifEmpty {
+                    withContext(Dispatchers.IO) { HuaweiSource.dailyRecommendations() }.orEmpty()
+                        .also { if (it.isNotEmpty()) onlineDailyTracks = it }
+                }
+                playRemoteTrackBatch(tracks, emptyMessage = "每日推荐暂时不可用，稍后再试")
+            }
+            return
+        }
+        val acc = neteaseAccount ?: return
         viewModelScope.launch {
             val tracks = onlineDailyTracks.ifEmpty {
                 withContext(Dispatchers.IO) { NeteaseExplore.fetchDailyRecommend(acc) }.orEmpty()
@@ -6804,9 +6948,35 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
 
     private val personalFmSeenRemoteIds = LinkedHashSet<String>()
 
+    /** 华为音源没有「私人 FM」端点，用同一套口味画像的猜你喜欢代替 */
+    private var huaweiFmBatch = 0
+
     fun playPersonalFm() {
-        val acc = neteaseAccount ?: return
         if (!onlineMusicEnabled) return
+        if (onlineSource?.id == HuaweiSource.id) {
+            if (huaweiAccount == null) {
+                showToast("请先登录华为音乐账号")
+                return
+            }
+            viewModelScope.launch {
+                huaweiFmBatch = 0
+                personalFmSeenRemoteIds.clear()
+                val tracks = withContext(Dispatchers.IO) { HuaweiSource.guessYouLike(limit = 20, batch = 0) }
+                if (tracks == null) {
+                    showToast("猜你喜欢获取失败，检查网络后重试")
+                    return@launch
+                }
+                tracks.forEach { personalFmSeenRemoteIds += it.remoteId }
+                val started = playRemoteTrackBatch(
+                    tracks,
+                    emptyMessage = "猜你喜欢暂无可播曲目",
+                    fromPersonalFm = true
+                )
+                if (started) huaweiFmBatch = 1
+            }
+            return
+        }
+        val acc = neteaseAccount ?: return
         viewModelScope.launch {
             personalFmSeenRemoteIds.clear()
             val tracks = withContext(Dispatchers.IO) { NeteaseExplore.fetchPersonalFm(acc) }
@@ -6824,6 +6994,10 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun loadMorePersonalFmIfNeeded(force: Boolean = false) {
         if (!personalFmActive || personalFmLoadingMore || !onlineMusicEnabled) return
+        if (onlineSource?.id == HuaweiSource.id) {
+            loadMoreHuaweiGuess(force)
+            return
+        }
         val acc = neteaseAccount ?: return
         val st = player.state.value
         val remaining = st.queueIds.size - 1 - st.queueIndex
@@ -6863,6 +7037,44 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally {
                 personalFmLoadingMore = false
+            }
+        }
+    }
+
+    @Volatile
+    private var huaweiFmLoading = false
+
+    /** 华为猜你喜欢的续批：结果池按批次取，队列快见底时补一批。 */
+    private fun loadMoreHuaweiGuess(force: Boolean = false) {
+        if (huaweiFmLoading || huaweiAccount == null) return
+        val st = player.state.value
+        val remaining = st.queueIds.size - 1 - st.queueIndex
+        if (!force && remaining > 2) return
+        huaweiFmLoading = true
+        viewModelScope.launch {
+            try {
+                val batchNo = huaweiFmBatch
+                val batch = withContext(Dispatchers.IO) {
+                    HuaweiSource.guessYouLike(limit = 20, batch = batchNo)
+                }.orEmpty()
+                huaweiFmBatch = batchNo + 1
+                val fresh = batch.filter { it.playable && personalFmSeenRemoteIds.add(it.remoteId) }
+                if (fresh.isEmpty() || !personalFmActive) return@launch
+                commitOnlinePage(HuaweiSource, fresh)
+                val newSongs = fresh.mapNotNull { onlineSongMap[remoteSongId(HuaweiSource.id, it.remoteId)] }
+                    .map { localCopyOf(it) ?: it }
+                if (newSongs.isEmpty()) return@launch
+                player.appendToQueue(newSongs)
+                for (song in newSongs.take(2)) {
+                    val rid = song.remoteId ?: continue
+                    if (localCopyOf(song) != null) continue
+                    val url = HuaweiSource.resolveStream(rid, song.durationMs) ?: continue
+                    val uri = android.net.Uri.parse(url)
+                    onlineSongMap[song.id]?.let { onlineSongMap[song.id] = it.copy(uri = uri) }
+                    player.patchQueueUri(song.id, uri)
+                }
+            } finally {
+                huaweiFmLoading = false
             }
         }
     }
@@ -6932,13 +7144,19 @@ class SonanceViewModel(app: Application) : AndroidViewModel(app) {
             showToast("当前列表里的歌曲需要会员或暂无音源")
             return false
         }
-        commitOnlinePage(NeteaseSource, playable)
-        val onlineSongs = playable.mapNotNull { onlineSongMap[remoteSongId(NeteaseSource.id, it.remoteId)] }
+        // 必须用当前音源建映射与队列：写死 NeteaseSource 会把华为曲目放进网易云 ID 空间，
+        // 队列和实际解析出来的流对不上，表现就是「点了 A 播 B」。
+        val src = onlineSource ?: run {
+            showToast(emptyMessage)
+            return false
+        }
+        commitOnlinePage(src, playable)
+        val onlineSongs = playable.mapNotNull { onlineSongMap[remoteSongId(src.id, it.remoteId)] }
         if (onlineSongs.isEmpty()) {
             showToast(emptyMessage)
             return false
         }
-        return playOnlineQueue(NeteaseSource, onlineSongs, 0, onlineSongs.first().title, fromPersonalFm = fromPersonalFm)
+        return playOnlineQueue(src, onlineSongs, 0, onlineSongs.first().title, fromPersonalFm = fromPersonalFm)
     }
 
     // ---- 歌单详情 ----

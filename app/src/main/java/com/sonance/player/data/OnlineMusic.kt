@@ -5,6 +5,7 @@ import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import com.sonance.player.data.huawei.HuaweiSource
 import com.sonance.player.data.netease.NeteaseAuth
 import com.sonance.player.data.netease.NeteaseQuality
 import com.sonance.player.data.netease.NeteaseStream
@@ -548,7 +549,13 @@ object OnlineSources {
     @Volatile
     private var lxSources: List<OnlineSource> = emptyList()
 
-    val all: List<OnlineSource> get() = listOf(NeteaseSource)
+    /**
+     * 内置在线模式的音源列表：网易云（原有）+ 华为音乐（需登录华为账号）。
+     *
+     * 顺序决定 [Prefs.onlineSourceId] 的兜底默认值，网易云仍排第一，
+     * 未登录华为账号的用户行为与改造前完全一致。
+     */
+    val all: List<OnlineSource> get() = listOf(NeteaseSource, HuaweiSource)
 
     fun byId(id: String?): OnlineSource? =
         all.firstOrNull { it.id == id } ?: lxSources.firstOrNull { it.id == id }
